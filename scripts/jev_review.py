@@ -103,40 +103,46 @@ def staged_diff():
     return git("diff", "--staged"), "staged"
 
 
+KEY_NAMES = ("JEV_API_KEY", "OPENROUTER_API_KEY")
+_KEY_LINE = re.compile(r"\s*(%s)\s*=\s*(.+)" % "|".join(KEY_NAMES))
+
+
 def _key_candidates():
-    """Ordered (name, value) Jev key candidates: env, repo .env files,
-    then GCP Secret Manager (the portfolio's shared key store — see
-    story_graph config/secrets.py)."""
-    cands = []
+    """Yield ordered, de-duplicated (name, value) Jev key candidates: env,
+    repo .env files, then GCP Secret Manager (the portfolio's shared key
+    store — see story_graph config/secrets.py). Lazy, so gcloud runs only
+    if earlier keys are rejected."""
     seen = set()
-    def add(name, val):
+
+    def raw():
+        for name in KEY_NAMES:
+            yield name, os.environ.get(name)
+        for envf in (".env", ".env.secrets", "backend/.env",
+                     "backend/.env.secrets"):
+            try:
+                with open(envf) as f:
+                    for line in f:
+                        m = _KEY_LINE.match(line)
+                        if m:
+                            yield m.group(1), m.group(2)
+            except OSError:
+                continue
+        try:
+            for name in reversed(KEY_NAMES):
+                r = subprocess.run(
+                    ["gcloud", "secrets", "versions", "access", "latest",
+                     f"--secret={name}", "--project=quantum-aikido-coaching"],
+                    capture_output=True, text=True, timeout=15)
+                if r.returncode == 0:
+                    yield name, r.stdout
+        except Exception:
+            pass
+
+    for name, val in raw():
         val = (val or "").strip().strip("'\"")
         if val and val not in seen:
             seen.add(val)
-            cands.append((name, val))
-    for name in ("JEV_API_KEY", "OPENROUTER_API_KEY"):
-        add(name, os.environ.get(name))
-    for envf in (".env", ".env.secrets", "backend/.env",
-                 "backend/.env.secrets"):
-        try:
-            for line in open(envf):
-                m = re.match(r"\s*(JEV_API_KEY|OPENROUTER_API_KEY)\s*=\s*(.+)",
-                             line)
-                if m:
-                    add(m.group(1), m.group(2))
-        except OSError:
-            continue
-    try:
-        for name in ("OPENROUTER_API_KEY", "JEV_API_KEY"):
-            r = subprocess.run(
-                ["gcloud", "secrets", "versions", "access", "latest",
-                 f"--secret={name}", "--project=quantum-aikido-coaching"],
-                capture_output=True, text=True, timeout=15)
-            if r.returncode == 0:
-                add(name, r.stdout)
-    except Exception:
-        pass
-    return cands
+            yield name, val
 
 
 def jev(state):
@@ -144,16 +150,13 @@ def jev(state):
         "JEV_BASE_URL", "https://openrouter.ai/api/alpha/decisions")
     if not url.startswith("https://"):
         return {"error": "JEV_BASE_URL must be https"}
-    cands = _key_candidates()
-    if not cands:
-        return {"error": "no Jev key found (env JEV_API_KEY/"
-                "OPENROUTER_API_KEY, .env, or GCP SM quantum-aikido-coaching)"}
     payload = {"state": state, "model": os.environ.get("JEV_MODEL", "jev-latest"),
                "questions": QUESTIONS}
-    last_err = "no key tried"
-    for name, key in cands:
+    data = json.dumps(payload).encode()
+    last_err = None
+    for name, key in _key_candidates():
         req = urllib.request.Request(
-            url, data=json.dumps(payload).encode(),
+            url, data=data,
             headers={"Content-Type": "application/json",
                      "Authorization": f"Bearer {key}"})
         try:
@@ -165,8 +168,10 @@ def jev(state):
                 return {"error": last_err}
         except Exception as e:
             return {"error": f"{type(e).__name__}: {e}"}
+    if last_err is None:
+        return {"error": "no Jev key found (env JEV_API_KEY/"
+                "OPENROUTER_API_KEY, .env, or GCP SM quantum-aikido-coaching)"}
     return {"error": f"all keys rejected ({last_err}) — rotate the Jev key"}
-
 
 
 def probability(answer):
