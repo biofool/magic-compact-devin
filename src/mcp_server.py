@@ -24,15 +24,19 @@ def _session_file(session_id: str, suffix: str = ".json") -> Path | None:
     return CACHE_DIR / f"{session_id}{suffix}"
 
 
+def _empty_cache(session_id: str) -> dict:
+    return {"version": 1, "session_id": session_id, "next_id": 1, "entries": {}}
+
+
 def load_cache(session_id: str) -> dict:
     cache_file = _session_file(session_id)
     if cache_file is None or not cache_file.exists():
-        return {"version": 1, "session_id": session_id, "next_id": 1, "entries": {}}
+        return _empty_cache(session_id)
     try:
         with open(cache_file) as f:
             return json.load(f)
     except (json.JSONDecodeError, IOError):
-        return {"version": 1, "session_id": session_id, "next_id": 1, "entries": {}}
+        return _empty_cache(session_id)
 
 
 def _authorized(session_id: str, token) -> str | None:
@@ -54,11 +58,15 @@ def _authorized(session_id: str, token) -> str | None:
     return None
 
 
+def _ok(req: dict, result: dict) -> dict:
+    return {"jsonrpc": "2.0", "id": req.get("id"), "result": result}
+
+
 def _result(req: dict, text: str, is_error: bool = False) -> dict:
     result = {"content": [{"type": "text", "text": text}]}
     if is_error:
         result["isError"] = True
-    return {"jsonrpc": "2.0", "id": req.get("id"), "result": result}
+    return _ok(req, result)
 
 
 def _error(req: dict, code: int, message: str) -> dict:
@@ -75,15 +83,11 @@ def _respond(req: dict, payload: dict) -> None:
 
 
 def handle_initialize(req: dict) -> dict:
-    return {
-        "jsonrpc": "2.0",
-        "id": req.get("id"),
-        "result": {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {"tools": {}},
-            "serverInfo": {"name": "magic-compact", "version": "1.0.0"},
-        },
-    }
+    return _ok(req, {
+        "protocolVersion": "2024-11-05",
+        "capabilities": {"tools": {}},
+        "serverInfo": {"name": "magic-compact", "version": "1.0.0"},
+    })
 
 
 _TOKEN_PROP = {
@@ -97,49 +101,45 @@ _SESSION_PROP = {
 
 
 def handle_tools_list(req: dict) -> dict:
-    return {
-        "jsonrpc": "2.0",
-        "id": req.get("id"),
-        "result": {
-            "tools": [
-                {
-                    "name": "read_omitted_content",
-                    "description": (
-                        "Read original tool input or output content that was cached "
-                        "by Magic Compact during compaction. Use this to retrieve "
-                        "large tool outputs that were pruned from context."
-                    ),
-                    "inputSchema": {
-                        "type": "object",
-                        "properties": {
-                            "session_id": _SESSION_PROP,
-                            "content_id": {
-                                "type": "string",
-                                "description": "The omitted content ID (e.g. 'omitted-001').",
-                            },
-                            "token": _TOKEN_PROP,
+    return _ok(req, {
+        "tools": [
+            {
+                "name": "read_omitted_content",
+                "description": (
+                    "Read original tool input or output content that was cached "
+                    "by Magic Compact during compaction. Use this to retrieve "
+                    "large tool outputs that were pruned from context."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "session_id": _SESSION_PROP,
+                        "content_id": {
+                            "type": "string",
+                            "description": "The omitted content ID (e.g. 'omitted-001').",
                         },
-                        "required": ["session_id", "content_id", "token"],
+                        "token": _TOKEN_PROP,
                     },
+                    "required": ["session_id", "content_id", "token"],
                 },
-                {
-                    "name": "list_omitted_content",
-                    "description": (
-                        "List all cached tool outputs for a session. Returns content IDs "
-                        "with tool names and output sizes."
-                    ),
-                    "inputSchema": {
-                        "type": "object",
-                        "properties": {
-                            "session_id": _SESSION_PROP,
-                            "token": _TOKEN_PROP,
-                        },
-                        "required": ["session_id", "token"],
+            },
+            {
+                "name": "list_omitted_content",
+                "description": (
+                    "List all cached tool outputs for a session. Returns content IDs "
+                    "with tool names and output sizes."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "session_id": _SESSION_PROP,
+                        "token": _TOKEN_PROP,
                     },
+                    "required": ["session_id", "token"],
                 },
-            ]
-        },
-    }
+            },
+        ]
+    })
 
 
 def handle_tools_call(req: dict) -> dict:
@@ -208,9 +208,7 @@ def main() -> None:
             req = json.loads(line)
         except json.JSONDecodeError:
             # Parse errors get a response even without a request id.
-            sys.stdout.write(json.dumps(
-                {"jsonrpc": "2.0", "id": None,
-                 "error": {"code": -32700, "message": "Parse error"}}) + "\n")
+            sys.stdout.write(json.dumps(_error({}, -32700, "Parse error")) + "\n")
             sys.stdout.flush()
             continue
         if not isinstance(req, dict):
@@ -228,7 +226,7 @@ def main() -> None:
             except Exception as e:
                 _respond(req, _error(req, -32603, f"Internal error: {e}"))
         elif method == "ping":
-            _respond(req, {"jsonrpc": "2.0", "id": req.get("id"), "result": {}})
+            _respond(req, _ok(req, {}))
         elif method == "notifications/initialized":
             pass
         else:

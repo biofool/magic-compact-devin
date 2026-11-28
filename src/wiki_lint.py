@@ -14,7 +14,8 @@ def lint(wiki: Path) -> list[str]:
     index = wiki / "INDEX.md"
     if not index.is_file():
         return ["INDEX.md missing"]
-    pages = sorted(p.name for p in wiki.glob("*.md") if p.name != "INDEX.md")
+    md_files = list(wiki.glob("*.md"))
+    pages = sorted(p.name for p in md_files if p.name != "INDEX.md")
     try:
         indexed = set(re.findall(r"`([^`]+\.md)`", index.read_text()))
     except (OSError, UnicodeDecodeError):
@@ -26,7 +27,7 @@ def lint(wiki: Path) -> list[str]:
     for name in indexed:
         if name not in pages:
             problems.append(f"INDEX.md lists {name} — file missing")
-    for p in wiki.glob("*.md"):
+    for p in md_files:
         try:
             text = p.read_text()
         except (OSError, UnicodeDecodeError):
@@ -35,8 +36,9 @@ def lint(wiki: Path) -> list[str]:
         for link in re.findall(r"\]\(([^)]+\.md)\)", text):
             if not (wiki / link).is_file() and not link.startswith(("http", "/")):
                 problems.append(f"{p.name}: dead link {link}")
-        if len(text.splitlines()) > MAX_PAGE_LINES and "<!-- wiki-lint: long -->" not in text:
-            problems.append(f"{p.name}: {len(text.splitlines())} lines — split it "
+        n_lines = len(text.splitlines())
+        if n_lines > MAX_PAGE_LINES and "<!-- wiki-lint: long -->" not in text:
+            problems.append(f"{p.name}: {n_lines} lines — split it "
                             f"(or mark `<!-- wiki-lint: long -->` if it's reference data)")
     dec = wiki / "decisions.md"
     if dec.is_file():

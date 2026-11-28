@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """PostToolUse hook: cache large tool outputs for later retrieval after compaction."""
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -200,6 +201,31 @@ def load_cache(session_id: str) -> dict:
     return _normalize(cache)
 
 
+def _atomic_write(path: Path, text: str, prefix: str, suffix: str = "") -> None:
+    """Write text to path via a 0600 temp file in CACHE_DIR + atomic replace."""
+    fd, tmp = tempfile.mkstemp(dir=CACHE_DIR, prefix=prefix, suffix=suffix)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+@contextlib.contextmanager
+def _session_lock(lock_path: Path):
+    """Hold an exclusive flock on the session's 0600 lock file."""
+    with open(lock_path, "a") as lock_fd:
+        os.chmod(lock_path, 0o600)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+
+
 def _ensure_token(session_id: str) -> None:
     """Write a random per-session credential (0600) that the MCP server
     requires before serving cached content. The compaction hook re-injects it
@@ -207,15 +233,7 @@ def _ensure_token(session_id: str) -> None:
     token_file = _session_file(session_id, ".token")
     if token_file is None or token_file.exists():
         return
-    fd, tmp = tempfile.mkstemp(dir=CACHE_DIR, prefix=".tok-")
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(secrets.token_hex(16))
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, token_file)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+    _atomic_write(token_file, secrets.token_hex(16), ".tok-")
 
 
 def _sweep() -> None:
@@ -243,15 +261,7 @@ def save_cache(session_id: str, cache: dict) -> None:
     cache_file = _session_file(session_id)
     if cache_file is None:
         return
-    fd, tmp = tempfile.mkstemp(dir=CACHE_DIR, prefix=".tmp-", suffix=".json")
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(cache, f, indent=2)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, cache_file)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+    _atomic_write(cache_file, json.dumps(cache, indent=2), ".tmp-", ".json")
     _ensure_token(session_id)
     _sweep()
 
@@ -284,32 +294,19 @@ def update_handoff_todos(session_id: str, todos: list) -> None:
     if lock_path is None or handoff_file is None:
         return
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    with open(lock_path, "a") as lock_fd:
-        os.chmod(lock_path, 0o600)
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    with _session_lock(lock_path):
+        existing = ""
         try:
-            existing = ""
-            try:
-                existing = handoff_file.read_text()
-            except OSError:
-                pass
-            if TODOS_OPEN in existing and TODOS_CLOSE in existing:
-                body = re.sub(
-                    re.escape(TODOS_OPEN) + r".*?" + re.escape(TODOS_CLOSE),
-                    section, existing, flags=re.DOTALL)
-            else:
-                body = (existing.rstrip() + "\n\n" + section + "\n") if existing else section + "\n"
-            fd, tmp = tempfile.mkstemp(dir=CACHE_DIR, prefix=".ho-")
-            try:
-                with os.fdopen(fd, "w") as f:
-                    f.write(body)
-                os.chmod(tmp, 0o600)
-                os.replace(tmp, handoff_file)
-            finally:
-                if os.path.exists(tmp):
-                    os.unlink(tmp)
-        finally:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            existing = handoff_file.read_text()
+        except OSError:
+            pass
+        if TODOS_OPEN in existing and TODOS_CLOSE in existing:
+            body = re.sub(
+                re.escape(TODOS_OPEN) + r".*?" + re.escape(TODOS_CLOSE),
+                section, existing, flags=re.DOTALL)
+        else:
+            body = (existing.rstrip() + "\n\n" + section + "\n") if existing else section + "\n"
+        _atomic_write(handoff_file, body, ".ho-")
 
 
 def update_cache(session_id: str, update) -> dict:
@@ -318,21 +315,16 @@ def update_cache(session_id: str, update) -> dict:
     lock_path = _session_file(session_id, ".lock")
     if lock_path is None:
         return _empty_cache(session_id)
-    with open(lock_path, "a") as lock_fd:
-        os.chmod(lock_path, 0o600)
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
-        try:
-            cache = _normalize(load_cache(session_id))
-            update(cache)
-            entries = cache["entries"]
-            if len(entries) > MAX_ENTRIES:
-                # IDs are %03d-padded so lexicographic order == age order.
-                keep = sorted(entries)[-MAX_ENTRIES:]
-                cache["entries"] = {c: entries[c] for c in keep}
-            save_cache(session_id, cache)
-            return cache
-        finally:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    with _session_lock(lock_path):
+        cache = load_cache(session_id)  # already normalized
+        update(cache)
+        entries = cache["entries"]
+        if len(entries) > MAX_ENTRIES:
+            # IDs are %03d-padded so lexicographic order == age order.
+            keep = sorted(entries)[-MAX_ENTRIES:]
+            cache["entries"] = {c: entries[c] for c in keep}
+        save_cache(session_id, cache)
+        return cache
 
 
 def main() -> None:
