@@ -38,6 +38,9 @@ import urllib.error
 import urllib.request
 
 MAX_DIFF = 12000  # chars; keep state small per Jev guidance
+# .env files are looked up from the repo root, not the cwd, so the hook
+# finds them when run from a subdirectory.
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 QUESTIONS = {
     "introduces_defect": {
@@ -120,7 +123,7 @@ def _key_candidates():
         for envf in (".env", ".env.secrets", "backend/.env",
                      "backend/.env.secrets"):
             try:
-                with open(envf) as f:
+                with open(os.path.join(REPO_ROOT, envf)) as f:
                     for line in f:
                         m = _KEY_LINE.match(line)
                         if m:
