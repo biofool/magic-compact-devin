@@ -14,7 +14,7 @@ can be diffed by stamp, not just by hash (issue #2). Detect drift with
 scripts/check_vendored_drift.py in the canonical repo.
 """
 
-__version__ = "1.2.0"
+__version__ = "1.2.1"
 
 import importlib.util
 import json
@@ -136,7 +136,7 @@ def checks_for(file: Path) -> list[str]:
             out = _run(["shellcheck", "-S", "error", str(file)])
         return out
     if ext == ".json" and name not in JSONC_FILES:
-        return _run([sys.executable, "-m", "json.tool", str(file)])
+        return _run([sys.executable, "-I", "-m", "json.tool", str(file)])
     if ext == ".go" and shutil.which("gofmt"):
         try:
             # -e: report parse errors (stderr) too — gofmt -l alone lists
@@ -157,8 +157,15 @@ def checks_for(file: Path) -> list[str]:
     if ext in (".yml", ".yaml"):
         if importlib.util.find_spec("yaml") is None:
             return []
+        # Not -I: that also drops user site-packages, where pyyaml may
+        # live. The repo-controlled-cwd risk is removed by running from
+        # the system temp dir — sys.path[0] for -c is the cwd, never the
+        # repo. (story_graph#724: a repo json.py/yaml.py otherwise
+        # executes on every edit.)
+        import tempfile
         return _run([sys.executable, "-c",
-                     "import sys,yaml; yaml.safe_load(open(sys.argv[1]))", str(file)])
+                     "import sys,yaml; yaml.safe_load(open(sys.argv[1]))", str(file)],
+                    cwd=Path(tempfile.gettempdir()))
     return []
 
 
