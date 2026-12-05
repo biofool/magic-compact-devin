@@ -1,0 +1,6 @@
+{
+  "name": "magic-compact",
+  "version": "1.0.0",
+  "description": "Edit-time lint hook and the verify-change, adversarial-review, project-wiki and magic-compact skills, packaged for Claude Code.",
+  "author": { "name": "Aiki Field" }
+}
