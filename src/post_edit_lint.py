@@ -14,7 +14,7 @@ can be diffed by stamp, not just by hash (issue #2). Detect drift with
 scripts/check_vendored_drift.py in the canonical repo.
 """
 
-__version__ = "1.2.1"
+__version__ = "1.3.0"
 
 import importlib.util
 import json
@@ -41,13 +41,6 @@ JSONC_FILES = {
 }
 
 
-def _repo_root(file: Path) -> Path | None:
-    for cand in (file.parent, *file.parents):
-        if (cand / ".git").exists():
-            return cand
-    return None
-
-
 def _py_check(file: Path) -> list[str]:
     try:
         compile(file.read_bytes(), str(file), "exec")
@@ -59,20 +52,9 @@ def _py_check(file: Path) -> list[str]:
 
 
 def _ruff(file: Path) -> list[str]:
-    # Prefer a repo venv ruff over whatever is on PATH, but never walk above
-    # the file's git root — a planted .venv in an ancestor dir would otherwise
-    # execute attacker code on every edit. shortcut: a venv planted inside a
-    # hostile repo itself still runs; treat working in untrusted clones as
-    # trusted-context only.
-    root = _repo_root(file)
-    if root is not None:
-        for cand in (file.parent, *file.parents):
-            for rel in (".venv/bin/ruff", "backend/.venv/bin/ruff", "venv/bin/ruff"):
-                p = cand / rel
-                if p.is_file():
-                    return _run([str(p), "check", "--output-format=concise", str(file)])
-            if cand == root:
-                break
+    # Only ruff from PATH — never execute a binary found inside the repo
+    # being edited: a hostile clone plants .venv/bin/ruff and gets code
+    # execution on every edit. Without PATH ruff, compile() alone remains.
     if shutil.which("ruff"):
         return _run(["ruff", "check", "--output-format=concise", str(file)])
     return _py_check(file)
