@@ -28,6 +28,23 @@ devin plugins install /path/to/magic-compact-devin
 Manage it with `devin plugins list`, `devin plugins info magic-compact`,
 `devin plugins update`, `devin plugins remove`.
 
+## Install in Claude Code
+
+The repo is also a Claude Code plugin marketplace. It adds the edit-time
+lint hook and the four skills below. The compaction cache hooks are
+Devin-only for now.
+
+From any git host (GitHub, Codeberg, or a self-hosted Forgejo):
+
+```text
+/plugin marketplace add https://github.com/biofool/magic-compact-devin.git
+/plugin install magic-compact@magic-compact-devin
+```
+
+After a move to Codeberg, swap in the Codeberg URL; nothing else changes.
+Once the plugin is installed, the vendored `.claude/hooks/post_edit_lint.py`
+copies and their `PostToolUse` blocks in other repos can be removed.
+
 ## How it works in a session
 
 Once installed, everything is automatic except the compaction step:

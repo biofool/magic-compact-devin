@@ -1,0 +1,13 @@
+{
+  "name": "magic-compact-devin",
+  "description": "Aiki Field's Claude Code plugins: edit-time lint and verification skills.",
+  "owner": {
+    "name": "Aiki Field"
+  },
+  "plugins": [
+    {
+      "name": "magic-compact",
+      "source": "."
+    }
+  ]
+}
