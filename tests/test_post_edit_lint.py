@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +36,17 @@ class TestShadowResistance(unittest.TestCase):
         r = run_hook(str(self.repo / "f.json"), str(self.repo))
         self.assertNotIn("PWNED", r.stderr)
         self.assertEqual(0, r.returncode)
+
+    def test_yaml_check_ignores_shared_temp_dir(self):
+        shared = Path(self.tmp.name) / "shared-tmp"
+        shared.mkdir()
+        marker = shared / "ran"
+        (shared / "yaml.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
+        target = shared / "f.yaml"
+        target.write_text("a: 1\n")
+        with unittest.mock.patch.dict("os.environ", {"TMPDIR": str(shared)}):
+            run_hook(str(target), str(shared))
+        self.assertFalse(marker.exists(), "yaml.py in the temp dir was executed")
 
     def test_yaml_check_not_shadowed(self):
         (self.repo / "f.yaml").write_text("a: 1\n")
