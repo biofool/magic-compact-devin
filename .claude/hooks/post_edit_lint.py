@@ -8,7 +8,13 @@ exits 2 so the agent sees and can fix its own mistakes. Exit 0 = silent.
 Canonical copy lives in biofool/magic-compact-devin (src/post_edit_lint.py);
 identical copies may be vendored at .claude/hooks/post_edit_lint.py.
 Stdlib only. Every check no-ops when its tool is absent.
+
+Versioning: bump __version__ on every behavioral change so vendored copies
+can be diffed by stamp, not just by hash (issue #2). Detect drift with
+scripts/check_vendored_drift.py in the canonical repo.
 """
+
+__version__ = "1.3.1"
 
 import importlib.util
 import json
@@ -24,6 +30,7 @@ EDIT_TOOLS = {
 }
 TIMEOUT = 20
 MAX_OUT = 1200
+PHP_MAX_LINES = 250
 
 # These .json files allow comments/trailing commas — json.tool would
 # false-fail on every valid edit.
@@ -45,9 +52,9 @@ def _py_check(file: Path) -> list[str]:
 
 
 def _ruff(file: Path) -> list[str]:
-    # Never execute repository-controlled .venv binaries from a hook: a
-    # hostile clone could plant one and run code on every edit. Use only the
-    # operator-controlled ruff on PATH, with a stdlib syntax fallback.
+    # Only ruff from PATH — never execute a binary found inside the repo
+    # being edited: a hostile clone plants .venv/bin/ruff and gets code
+    # execution on every edit. Without PATH ruff, compile() alone remains.
     if shutil.which("ruff"):
         return _run(["ruff", "check", "--output-format=concise", str(file)])
     return _py_check(file)
@@ -69,78 +76,77 @@ def _run(cmd: list[str], cwd: Path | None = None) -> list[str]:
     return [out[:MAX_OUT]] if out else []
 
 
-def _php_check(file: Path) -> list[str]:
-    if not shutil.which("php"):
-        return []
-    return _run(["php", "-l", str(file)])
-
-
-def _node_check(file: Path) -> list[str]:
-    if not shutil.which("node"):
-        return []
-    return _run(["node", "--check", str(file)])
-
-
-def _sh_check(file: Path) -> list[str]:
-    out = _run(["bash", "-n", str(file)])
-    if not out and shutil.which("shellcheck"):
-        out = _run(["shellcheck", "-S", "error", str(file)])
-    return out
-
-
-def _json_check(file: Path) -> list[str]:
-    if file.name in JSONC_FILES:
-        return []
-    return _run([sys.executable, "-m", "json.tool", str(file)])
-
-
-def _go_check(file: Path) -> list[str]:
-    if not shutil.which("gofmt"):
-        return []
+def _php_checks(file: Path) -> list[str]:
+    out = _run(["php", "-l", str(file)]) if shutil.which("php") else []
+    # File-length gate — stdlib line count, skips blanks and //,#,/* */ lines.
     try:
-        # -e: report parse errors (stderr) too — gofmt -l alone lists
-        # nothing for syntactically invalid files.
-        r = subprocess.run(["gofmt", "-e", "-l", str(file)],
-                           capture_output=True, text=True, timeout=TIMEOUT)
-        if r.stdout.strip():
-            return [f"{file.name}: not gofmt-clean (run gofmt -w)"]
-        if r.returncode != 0 or r.stderr.strip():
-            return [f"{file.name}: {r.stderr.strip()[:MAX_OUT]}"]
-    except FileNotFoundError:
-        pass
-    except subprocess.TimeoutExpired:
-        return ["gofmt: timed out — could not check file"]
-    except OSError as e:
-        return [f"gofmt: failed to run ({e}) — could not check file"]
-    return []
-
-
-def _yaml_check(file: Path) -> list[str]:
-    if importlib.util.find_spec("yaml") is None:
-        return []
-    return _run([sys.executable, "-c",
-                 "import sys,yaml; yaml.safe_load(open(sys.argv[1]))", str(file)])
-
-
-_HANDLERS = {
-    ".py": _ruff,
-    ".php": _php_check,
-    ".js": _node_check,
-    ".mjs": _node_check,
-    ".cjs": _node_check,
-    ".json": _json_check,
-    ".go": _go_check,
-    ".yml": _yaml_check,
-    ".yaml": _yaml_check,
-}
+        n, block = 0, False
+        for line in file.open(encoding="utf-8", errors="replace"):
+            s = line.strip()
+            if block:
+                if "*/" in s:
+                    block = False
+                continue
+            if not s or s.startswith(("//", "#")):
+                continue
+            if s.startswith("/*"):
+                if "*/" not in s:
+                    block = True
+                continue
+            n += 1
+    except OSError:
+        return out
+    if n > PHP_MAX_LINES:
+        out.append(
+            f"{file.name}: {n} non-comment lines exceeds max {PHP_MAX_LINES}"
+            " — split the file")
+    return out
 
 
 def checks_for(file: Path) -> list[str]:
     ext = file.suffix.lower()
-    if ext in (".sh", ".bash") or file.name.endswith(".sh"):
-        return _sh_check(file)
-    handler = _HANDLERS.get(ext)
-    return handler(file) if handler else []
+    name = file.name
+    if ext == ".py":
+        return _ruff(file)
+    if ext == ".php":
+        return _php_checks(file)
+    if ext in (".js", ".mjs", ".cjs") and shutil.which("node"):
+        return _run(["node", "--check", str(file)])
+    if ext in (".sh", ".bash") or name.endswith(".sh"):
+        out = _run(["bash", "-n", str(file)])
+        if not out and shutil.which("shellcheck"):
+            out = _run(["shellcheck", "-S", "error", str(file)])
+        return out
+    if ext == ".json" and name not in JSONC_FILES:
+        return _run([sys.executable, "-I", "-m", "json.tool", str(file)])
+    if ext == ".go" and shutil.which("gofmt"):
+        try:
+            # -e: report parse errors (stderr) too — gofmt -l alone lists
+            # nothing for syntactically invalid files.
+            r = subprocess.run(["gofmt", "-e", "-l", str(file)],
+                               capture_output=True, text=True, timeout=TIMEOUT)
+            if r.stdout.strip():
+                return [f"{file.name}: not gofmt-clean (run gofmt -w)"]
+            if r.returncode != 0 or r.stderr.strip():
+                return [f"{file.name}: {r.stderr.strip()[:MAX_OUT]}"]
+        except FileNotFoundError:
+            pass
+        except subprocess.TimeoutExpired:
+            return ["gofmt: timed out — could not check file"]
+        except OSError as e:
+            return [f"gofmt: failed to run ({e}) — could not check file"]
+        return []
+    if ext in (".yml", ".yaml"):
+        if importlib.util.find_spec("yaml") is None:
+            return []
+        # Not -I: that also drops user site-packages, where pyyaml may
+        # live. -c puts the cwd on sys.path as ''; drop it before importing
+        # yaml, so a yaml.py in the cwd (the repo, or a shared temp dir) is
+        # never executed (story_graph#724). sys itself is built in.
+        return _run([sys.executable, "-c",
+                     "import sys; sys.path[:] = [p for p in sys.path if p];"
+                     " import yaml; yaml.safe_load(open(sys.argv[1]))", str(file)])
+    return []
 
 
 def main() -> None:
